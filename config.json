@@ -1,0 +1,7 @@
+{
+  "mention": "tomhodet",
+  "depot": "tomhodet/insta-publication",
+  "branche": "main",
+  "api_base": "https://graph.instagram.com",
+  "fuseau": "Europe/Paris"
+}

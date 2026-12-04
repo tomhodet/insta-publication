@@ -1,0 +1,10 @@
+# Fichier interne de construction, jamais publié
+RAPPORT_CONSTRUCTION.md
+
+# Python
+__pycache__/
+*.pyc
+
+# Fichiers provisoires
+*.tmp
+tmp/

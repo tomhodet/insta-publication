@@ -1,0 +1,17 @@
+{
+  "slug": "_exemple",
+  "nom": "Client d'exemple",
+  "actif": false,
+  "ig_user_id": "17840000000000000",
+  "secret_jeton": "IG_TOKEN_EXEMPLE",
+  "fuseau": "Europe/Paris",
+  "heure_defaut": "17:30",
+  "plage_publication": [
+    "07:00",
+    "21:30"
+  ],
+  "rattrapage_heures": 20,
+  "location_id": "",
+  "story_auto": false,
+  "alt_text": true
+}

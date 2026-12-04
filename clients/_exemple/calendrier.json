@@ -1,0 +1,44 @@
+[
+  {
+    "id": "p001",
+    "date": "2027-01-05",
+    "heure": "17:30",
+    "type": "carrousel",
+    "image_url": "https://raw.githubusercontent.com/tomhodet/insta-publication/main/clients/_exemple/images/2027-01/05.jpg",
+    "images": [
+      "https://raw.githubusercontent.com/tomhodet/insta-publication/main/clients/_exemple/images/2027-01/05.jpg",
+      "https://raw.githubusercontent.com/tomhodet/insta-publication/main/clients/_exemple/images/2027-01/05-02.jpg",
+      "https://raw.githubusercontent.com/tomhodet/insta-publication/main/clients/_exemple/images/2027-01/05-03.jpg"
+    ],
+    "legende": "Premier post d'exemple : un carrousel de trois images.\n\nIl montre le format attendu par le robot. Il ne paraît jamais.",
+    "premier_commentaire": "#exemple #carrousel #modele",
+    "alt_text": "Carrousel de trois images d'exemple. Première image : un cercle sombre sur fond clair. Deuxième image : un cercle clair sur fond sombre. Troisième image : un cercle clair sur fond doré.",
+    "titre": "Carrousel d'exemple",
+    "serie": "modele"
+  },
+  {
+    "id": "p002",
+    "date": "2027-01-08",
+    "type": "image",
+    "image_url": "https://raw.githubusercontent.com/tomhodet/insta-publication/main/clients/_exemple/images/2027-01/08.jpg",
+    "legende": "Deuxième post d'exemple : une image seule, sans heure précisée.\n\nL'heure par défaut du client s'applique.",
+    "premier_commentaire": "#exemple #image",
+    "alt_text": "Image d'exemple : un cercle doré sur fond clair.",
+    "titre": "Image seule d'exemple",
+    "serie": "modele"
+  },
+  {
+    "id": "p003",
+    "date": "2027-01-12",
+    "heure": "12:15",
+    "type": "image",
+    "image_url": "https://raw.githubusercontent.com/tomhodet/insta-publication/main/clients/_exemple/images/2027-01/12.jpg",
+    "legende": "Troisième post d'exemple : une image avec une story associée.\n\nLa story ne part que si story_auto vaut true dans client.json.",
+    "premier_commentaire": "#exemple #story",
+    "alt_text": "Image d'exemple : un cercle clair sur fond gris bleu.",
+    "story_url": "https://raw.githubusercontent.com/tomhodet/insta-publication/main/clients/_exemple/images/2027-01/12-story.jpg",
+    "location_id": "",
+    "titre": "Image et story d'exemple",
+    "serie": "modele"
+  }
+]
