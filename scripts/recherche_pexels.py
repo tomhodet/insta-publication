@@ -177,5 +177,13 @@ def principal(argv=None, temps=None):
     return code
 
 
+def lancer():
+    try:
+        return principal()
+    except Exception as e:  # jamais de trace brute : tout ce qui sort est masqué
+        commun.signaler_imprevu("recherche de photos", e)
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(principal())
+    sys.exit(lancer())

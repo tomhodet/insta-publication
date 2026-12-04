@@ -244,7 +244,12 @@ def principal(argv=None, temps=None):
             # Instagram refuse de renouveler un jeton de moins de 24 h : inutile d'essayer.
             dire("[%s] jeton déjà renouvelé il y a moins de 24 h : rien à faire." % slug)
         else:
-            bilan = renouveler_client(client, jeton, config, depot, temps)
+            try:
+                bilan = renouveler_client(client, jeton, config, depot, temps)
+            except Exception as e:  # un client en panne ne doit jamais bloquer les suivants
+                commun.signaler_imprevu("[%s] renouvellement" % slug, e)
+                bilan = {"resultat": "echec", "jeton_actuel_valide": True,
+                         "message": "erreur imprévue (%s)" % type(e).__name__}
             if bilan["resultat"] == "ok":
                 renouveles += 1
                 avant = fiche.get("resultat")
@@ -305,5 +310,13 @@ def principal(argv=None, temps=None):
     return 1 if echecs else 0
 
 
+def lancer():
+    try:
+        return principal()
+    except Exception as e:  # jamais de trace brute : tout ce qui sort est masqué
+        commun.signaler_imprevu("renouvellement des jetons", e)
+        return 1
+
+
 if __name__ == "__main__":
-    sys.exit(principal())
+    sys.exit(lancer())

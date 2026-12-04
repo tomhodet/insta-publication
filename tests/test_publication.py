@@ -190,7 +190,7 @@ class Base(unittest.TestCase):
         for ticket in self.faux.tickets:
             textes += [ticket["title"], ticket["body"]] + ticket["comments"]
         for texte in textes:
-            self.assertNotIn("access_token=", texte)
+            self.assertNotIn("access_token=", texte.replace("access_token=***", ""))
             self.assertNotIn("Bearer ", texte)
             for secret in list(self.faux.jetons) + [JETON, JETON_WORKFLOW, JETON_PAT, CLE_PEXELS]:
                 self.assertNotIn(secret, texte)
@@ -283,7 +283,8 @@ class TestPublication(Base):
     def test_echec_definitif_puis_succes_et_fermeture_du_ticket(self):
         self.faux.programmer("element", fois=999, erreur=ERREUR_FATALE)
         code, sortie, temps = self.passer()
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)   # l'alerte est partie par ticket : le passage lui-même n'est pas en erreur
+        self.assertIn("1 échec(s), signalé(s) par ticket", sortie)
         self.assertEqual(temps.attentes, [10, 30, 60, 120, 240])
         self.assertEqual(self.faux.compter("element"), 6)
         self.assertEqual(self.medias(), [])
@@ -300,7 +301,7 @@ class TestPublication(Base):
 
         # Passage suivant, toujours en panne : un commentaire, pas de second ticket.
         code, _, _ = self.passer(maintenant="2027-01-05T18:00:00+01:00")
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
         self.assertEqual(len(self.faux.tickets), 1)
         self.assertEqual(len(self.faux.tickets[0]["comments"]), 1)
         self.assertIn("essai 2", self.faux.tickets[0]["comments"][0])
@@ -443,7 +444,7 @@ class TestPublication(Base):
     def test_jeton_invalide_code_190_sans_relance(self):
         os.environ["SECRETS_JSON"] = json.dumps({"IG_TOKEN_ESSAI": "IGAAjetonPerime0123456789abcdefghijklmnopqrs"})
         code, sortie, temps = self.passer()
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
         self.assertEqual(self.faux.cibles(), ["liste"])   # un seul appel, aucune relance
         self.assertEqual(temps.attentes, [])
         self.assertEqual(self.medias(), [])
@@ -485,6 +486,27 @@ class TestPublication(Base):
         self.assertIn("attente de l'heure exacte", sortie)
         self.assertEqual(self.publies()[0]["publie_le"], "2027-01-05T16:30:08Z")
         self.assertEqual(len(self.medias()), 1)
+
+    def test_option_maintenant_en_ligne_de_commande(self):
+        """--maintenant fixe l'heure du passage ; time.sleep est remplacé pour ne pas dormir."""
+        def lancer(maintenant):
+            tampon = io.StringIO()
+            with mock.patch.object(commun.time, "sleep") as dodo, contextlib.redirect_stdout(tampon):
+                code = publier.principal(["--racine", self.racine, "--maintenant", maintenant])
+            self.sorties.append(tampon.getvalue())
+            return code, [round(appel.args[0]) for appel in dodo.call_args_list]
+
+        code, pauses = lancer("2027-01-05T15:59:00Z")          # 16:59 à Paris : trop tôt
+        self.assertEqual((code, pauses, self.medias()), (0, [], []))
+        code, pauses = lancer("2027-01-06T12:45:00Z")          # 13:45 le lendemain : fenêtre dépassée
+        self.assertEqual((code, pauses, self.medias()), (0, [], []))
+        code, pauses = lancer("2027-01-05T22:00:00Z")          # 23:00 à Paris : hors plage
+        self.assertEqual((code, pauses, self.medias()), (0, [], []))
+        code, pauses = lancer("2027-01-05T17:29:30+01:00")     # 30 secondes avant : attente puis publication
+        self.assertEqual(code, 0)
+        self.assertIn(pauses[0], (29, 30))
+        self.assertEqual(len(self.medias()), 1)
+        self.assertEqual(self.publies()[0]["publie_le"][:16], "2027-01-05T16:29")
 
     def test_pas_d_attente_au_dela_de_29_minutes(self):
         code, _, temps = self.passer(maintenant="2027-01-05T17:00:00+01:00")   # 30 minutes avant
@@ -551,7 +573,8 @@ class TestPublication(Base):
     def test_conteneur_en_erreur(self):
         self.faux.statuts_par_defaut = ["ERROR"]
         code, _, _ = self.passer(maintenant="2027-01-08T17:30:00+01:00")
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
+        self.assertEqual(len(self.faux.tickets_ouverts()), 1)
         self.assertEqual(self.medias(), [])
         self.assertEqual(self.faux.compter("publier"), 0)
         self.assertIn("statut ERROR", self.journal()[-1]["message"])
@@ -566,6 +589,43 @@ class TestPublication(Base):
         self.assertEqual((champs["media_type"], champs["video_url"], champs["cover_url"]),
                          ("REELS", IMAGES + "08.mp4", IMAGES + "08.jpg"))
 
+    def test_sans_github_l_echec_met_le_passage_en_erreur(self):
+        os.environ.pop("GITHUB_TOKEN")
+        self.faux.programmer("element", fois=999)
+        code, sortie, _ = self.passer()
+        self.assertEqual(code, 1)
+        self.assertIn("Ticket non envoyé", sortie)
+        self.assertEqual(self.evenements(), ["publication_echec"])
+
+    def test_temps_imparti_les_relances_s_arretent(self):
+        self.faux.programmer("element", fois=999)
+        with mock.patch.object(publier, "BUDGET", timedelta(seconds=50)):
+            code, _, temps = self.passer()
+        self.assertEqual(temps.attentes, [10, 30])   # la pause suivante (60 s) dépasserait le temps imparti
+        self.assertEqual(self.evenements(), ["publication_echec"])
+
+    def test_erreur_imprevue_masquee_et_sans_effet_sur_les_autres_clients(self):
+        autre = os.path.join(self.racine, "clients", "autre")
+        shutil.copytree(os.path.join(self.racine, "clients", SLUG), autre)
+        client = lire(os.path.join(autre, "client.json"))
+        client.update({"slug": "autre", "ig_user_id": "17840000000000002", "secret_jeton": "IG_TOKEN_AUTRE"})
+        ecrire(os.path.join(autre, "client.json"), client)
+        self.faux.ajouter_compte("17840000000000002", "compte_autre", JETON + "Autre")
+        os.environ["SECRETS_JSON"] = json.dumps({"IG_TOKEN_ESSAI": JETON, "IG_TOKEN_AUTRE": JETON + "Autre"})
+        d_origine = publier.Passage.executer_post
+
+        def en_panne(passage, client, post, jeton, a_blanc):
+            if client["slug"] == "autre":
+                raise RuntimeError("panne interne avec access_token=%s dans le message" % jeton)
+            return d_origine(passage, client, post, jeton, a_blanc)
+
+        with mock.patch.object(publier.Passage, "executer_post", en_panne):
+            code, sortie, _ = self.passer()
+        self.assertEqual(code, 1)
+        self.assertIn("erreur imprévue (RuntimeError", sortie)
+        self.assertIn("access_token=***", sortie)
+        self.assertEqual(len(self.medias()), 1)   # « essai », traité après « autre », est bien paru
+
     def test_un_seul_post_par_client_et_par_passage(self):
         self.regler_client(rattrapage_heures=72)
         calendrier = calendrier_de_test()
@@ -579,7 +639,7 @@ class TestPublication(Base):
     def test_calendrier_illisible_signale_sans_bloquer(self):
         ecrire(self.chemin("calendrier.json"), "[ ceci n'est pas du JSON")
         code, _, _ = self.passer()
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
         self.assertEqual(self.faux.cibles(), [])
         self.assertEqual([t["title"] for t in self.faux.tickets_ouverts()], ["[essai] Fichiers du client illisibles"])
         ecrire(self.chemin("calendrier.json"), calendrier_de_test())
@@ -591,14 +651,15 @@ class TestPublication(Base):
     def test_etat_illisible_bloque_la_publication(self):
         ecrire(self.chemin("etat", "publies.json"), "{ abîmé")
         code, _, _ = self.passer()
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
         self.assertEqual(self.faux.cibles(), [])
+        self.assertEqual(len(self.faux.tickets_ouverts()), 1)
 
     def test_panne_de_github_ne_bloque_pas_la_publication(self):
         self.faux.github_en_panne = True
         self.faux.programmer("element", fois=999)
         code, sortie, _ = self.passer()
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 1)   # pas de ticket possible : le passage en erreur sert d'alerte de secours
         self.assertIn("Ticket impossible", sortie)
         self.assertEqual(self.evenements(), ["publication_echec"])
         self.faux.github_en_panne = False
@@ -1137,9 +1198,10 @@ class TestMasquage(Base):
     def test_reseau_coupe_relances_puis_echec_propre(self):
         os.environ["API_BASE"] = "http://127.0.0.1:9"
         code, sortie, temps = self.passer()
-        self.assertEqual(code, 1)
+        self.assertEqual(code, 0)
         self.assertEqual(temps.attentes, [10, 30, 60, 120, 240])
         self.assertIn("pas de réponse", self.journal()[-1]["message"])
+        self.assertEqual(len(self.faux.tickets_ouverts()), 1)
 
     def test_redirection_non_suivie(self):
         statut, _, _ = commun.requete_http("GET", self.faux.adresse + "/github/repos/a/b",

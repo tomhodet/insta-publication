@@ -238,7 +238,8 @@ class Passage:
         self.branche = self.config["branche"]
         self.tickets = Tickets(self.config, actif=not args.simulation)
         self.limite = temps.maintenant() + BUDGET
-        self.echecs = 0
+        self.echecs = 0           # publications en échec pendant ce passage (ticket ouvert)
+        self.sans_alerte = 0      # échecs que personne ne verrait : le passage finit alors en erreur
         self.soucis_git = 0
         self.bilan = []
 
@@ -381,14 +382,15 @@ class Passage:
             post = post_du(calendrier, date_attendue)
             if post is None:
                 signaler_erreur("[%s] aucun post daté du %s dans le calendrier." % (slug, date_attendue))
-                self.echecs += 1
+                self.sans_alerte += 1
                 return
             if commun.deja_paru(post, publies):
                 dire("[%s] le post du %s est déjà paru : rien n'est republié." % (slug, date_attendue))
                 return
         else:
             choix = choisir_post(client, calendrier, publies, maintenant)
-            if not choix or choix[0]["date"] != date_attendue or choix[2] > 0:
+            # Tolérance d'une minute : après l'attente, l'horloge peut être en retard de quelques secondes.
+            if not choix or choix[0]["date"] != date_attendue or choix[2] > 60:
                 dire("[%s] le post du %s n'est plus à publier (calendrier modifié ou déjà paru)." % (slug, date_attendue))
                 return
             post = choix[0]
@@ -503,6 +505,8 @@ class Passage:
         numero = self.tickets.signaler(titre, self.corps_echec(client, post, resultat, fin), commentaire)
         if numero is not None:
             incident["ticket"] = numero
+        elif resultat.cause != "secret_absent":
+            self.sans_alerte += 1   # pas de ticket : le passage en erreur sert d'alerte de secours
         suivi["incident"] = incident
 
     def corps_echec(self, client, post, resultat, fin):
@@ -544,18 +548,25 @@ class Passage:
         signaler_erreur("[%s] %s" % (slug, erreur))
         self.noter_bilan("- `%s` : fichiers illisibles (%s)" % (slug, erreur))
         self.echecs += 1
+        numero = self.tickets.signaler(
+            "[%s] %s" % (slug, PREFIXE_DONNEES),
+            "Le robot ne peut pas lire les fichiers de `clients/%s` : %s.\n\n"
+            "Rien n'est publié pour ce client tant que le fichier n'est pas corrigé. "
+            "Le contrôle « Vérifier » de l'onglet Actions indique l'erreur.\n"
+            "Ce ticket se ferme seul dès que les fichiers sont de nouveau lisibles." % (slug, erreur))
+        if numero is None:
+            self.sans_alerte += 1
         if commun.MOTIF_SLUG.match(slug):
             suivi = self.suivi(slug)
             if not suivi.get("donnees_illisibles"):
                 suivi["donnees_illisibles"] = iso(self.temps.maintenant())
                 self.ecrire_suivi(slug, suivi)
                 self.enregistrer([os.path.join("clients", slug, "etat")], "[%s] fichiers illisibles : noté" % slug)
-        self.tickets.signaler(
-            "[%s] %s" % (slug, PREFIXE_DONNEES),
-            "Le robot ne peut pas lire les fichiers de `clients/%s` : %s.\n\n"
-            "Rien n'est publié pour ce client tant que le fichier n'est pas corrigé. "
-            "Le contrôle « Vérifier » de l'onglet Actions indique la ligne en cause.\n"
-            "Ce ticket se ferme seul dès que les fichiers sont de nouveau lisibles." % (slug, erreur))
+
+    def imprevu(self, ou, erreur):
+        commun.signaler_imprevu(ou, erreur)
+        self.noter_bilan("- %s : erreur imprévue (%s)" % (ou, type(erreur).__name__))
+        self.sans_alerte += 1
 
     def publier_dus(self):
         taches = []
@@ -586,7 +597,10 @@ class Passage:
             if self.temps.maintenant() > self.limite:
                 avertir("[%s] temps imparti dépassé : le post du %s est laissé au passage suivant." % (slug, date))
                 continue
-            self.publier_client(slug, date)
+            try:
+                self.publier_client(slug, date)
+            except Exception as e:  # un client en panne ne doit jamais bloquer les suivants
+                self.imprevu("[%s] publication" % slug, e)
 
     # ------------------------------------------------------------ veille
 
@@ -596,74 +610,80 @@ class Passage:
             if commun.est_exemple(slug):
                 continue
             try:
-                client = commun.charger_client(self.racine, slug)
-                calendrier = commun.charger_calendrier(self.racine, slug)
-                publies = commun.charger_publies(self.racine, slug)
-            except ErreurDonnees:
-                continue
-            journal = Journal(self.racine, slug, self.temps)
-            suivi = self.suivi(slug)
-            maintenant = self.temps.maintenant()
+                self.veiller_client(slug)
+            except Exception as e:
+                self.imprevu("[%s] veille" % slug, e)
 
-            incident = suivi.get("incident")
-            if incident and not incident.get("abandonne"):
-                titre = "[%s] %s (post du %s)" % (slug, PREFIXE_ECHEC, incident.get("date_post"))
-                post = post_du(calendrier, incident.get("date_post"))
-                if post is None or commun.deja_paru(post, publies):
-                    self.tickets.fermer(titre=titre, commentaire="Le post du %s a été retiré du calendrier, "
-                                        "déplacé ou est paru : fermeture automatique." % incident.get("date_post"))
-                    journal.noter("info", "incident_clos", "incident du %s clos : post retiré, déplacé ou paru"
-                                  % incident.get("date_post"))
-                    suivi["incident"] = None
-                elif maintenant >= commun.echeance(post, client) + timedelta(hours=client["rattrapage_heures"]):
-                    incident["abandonne"] = True
-                    message = ("La fenêtre de rattrapage est dépassée : le post du %s n'est pas paru. "
-                               "Pour le publier quand même, changez sa date dans le calendrier." % post["date"])
-                    journal.noter("erreur", "post_manque", message, date_post=post["date"])
-                    self.tickets.signaler(titre, message, commentaire=message)
+    def veiller_client(self, slug):
+        try:
+            client = commun.charger_client(self.racine, slug)
+            calendrier = commun.charger_calendrier(self.racine, slug)
+            publies = commun.charger_publies(self.racine, slug)
+        except ErreurDonnees:
+            return
+        journal = Journal(self.racine, slug, self.temps)
+        suivi = self.suivi(slug)
+        maintenant = self.temps.maintenant()
 
-            alerte = suivi.get("alerte_calendrier") or {}
-            if client["actif"]:
-                fin = calendrier[-1]["date"] if calendrier else ""
-                aujourd_hui = maintenant.astimezone(ZoneInfo(client["fuseau"])).date()
-                reste = (Date.fromisoformat(fin) - aujourd_hui).days if fin else -1
-                cle = fin or "vide"
-                if reste < VEILLE_JOURS and alerte.get("fin") != cle:
-                    if alerte.get("titre"):
-                        self.tickets.fermer(titre=alerte["titre"], commentaire="Remplacé par une alerte plus récente.")
-                    if fin:
-                        titre = "[%s] %s (dernier post le %s)" % (slug, PREFIXE_CALENDRIER, fin)
-                        corps = ("Le calendrier de **%s** (`%s`) se termine le %s, dans %d jour(s).\n\n"
-                                 "Après cette date, plus rien ne paraîtra sur ce compte.\n"
-                                 "À faire : préparer la suite et l'ajouter à `clients/%s/calendrier.json`.\n"
-                                 "Ce ticket se ferme seul quand le calendrier est prolongé."
-                                 % (client.get("nom", slug), slug, fin, max(reste, 0), slug))
-                    else:
-                        titre = "[%s] %s (aucun post)" % (slug, PREFIXE_CALENDRIER)
-                        corps = ("Le client **%s** (`%s`) est actif mais son calendrier est vide.\n\n"
-                                 "À faire : ajouter des posts à `clients/%s/calendrier.json`, ou passer `actif` à `false`."
-                                 % (client.get("nom", slug), slug, slug))
-                    numero = self.tickets.signaler(titre, corps)
-                    if numero is not None:
-                        suivi["alerte_calendrier"] = {"fin": cle, "titre": titre, "ticket": numero,
-                                                      "signalee_le": iso(maintenant)}
-                        journal.noter("avertissement", "calendrier_bientot_vide",
-                                      "calendrier terminé le %s : ticket ouvert" % (fin or "(vide)"))
-                elif reste >= VEILLE_JOURS and alerte:
-                    self.tickets.fermer(titre=alerte.get("titre"),
-                                        commentaire="Calendrier prolongé jusqu'au %s : fermeture automatique." % fin)
-                    journal.noter("info", "calendrier_prolonge", "calendrier prolongé jusqu'au %s" % fin)
-                    suivi["alerte_calendrier"] = None
+        incident = suivi.get("incident")
+        if incident and not incident.get("abandonne"):
+            titre = "[%s] %s (post du %s)" % (slug, PREFIXE_ECHEC, incident.get("date_post"))
+            post = post_du(calendrier, incident.get("date_post"))
+            if post is None or commun.deja_paru(post, publies):
+                self.tickets.fermer(titre=titre, commentaire="Le post du %s a été retiré du calendrier, "
+                                    "déplacé ou est paru : fermeture automatique." % incident.get("date_post"))
+                journal.noter("info", "incident_clos", "incident du %s clos : post retiré, déplacé ou paru"
+                              % incident.get("date_post"))
+                suivi["incident"] = None
+            elif maintenant >= commun.echeance(post, client) + timedelta(hours=client["rattrapage_heures"]):
+                incident["abandonne"] = True
+                message = ("La fenêtre de rattrapage est dépassée : le post du %s n'est pas paru. "
+                           "Pour le publier quand même, changez sa date dans le calendrier." % post["date"])
+                journal.noter("erreur", "post_manque", message, date_post=post["date"])
+                self.tickets.signaler(titre, message, commentaire=message)
 
-            if suivi.get("donnees_illisibles"):
-                self.tickets.fermer(titre="[%s] %s" % (slug, PREFIXE_DONNEES),
-                                    commentaire="Les fichiers du client sont de nouveau lisibles : fermeture automatique.")
-                journal.noter("info", "incident_clos", "fichiers du client de nouveau lisibles")
-                suivi["donnees_illisibles"] = None
-            change = journal.enregistrer() is not None
-            self.ecrire_suivi(slug, suivi)
-            if change:
-                self.enregistrer([os.path.join("clients", slug, "etat")], "[%s] veille : suivi mis à jour" % slug)
+        alerte = suivi.get("alerte_calendrier") or {}
+        if client["actif"]:
+            fin = calendrier[-1]["date"] if calendrier else ""
+            aujourd_hui = maintenant.astimezone(ZoneInfo(client["fuseau"])).date()
+            reste = (Date.fromisoformat(fin) - aujourd_hui).days if fin else -1
+            cle = fin or "vide"
+            if reste < VEILLE_JOURS and alerte.get("fin") != cle:
+                if alerte.get("titre"):
+                    self.tickets.fermer(titre=alerte["titre"], commentaire="Remplacé par une alerte plus récente.")
+                if fin:
+                    titre = "[%s] %s (dernier post le %s)" % (slug, PREFIXE_CALENDRIER, fin)
+                    corps = ("Le calendrier de **%s** (`%s`) se termine le %s, dans %d jour(s).\n\n"
+                             "Après cette date, plus rien ne paraîtra sur ce compte.\n"
+                             "À faire : préparer la suite et l'ajouter à `clients/%s/calendrier.json`.\n"
+                             "Ce ticket se ferme seul quand le calendrier est prolongé."
+                             % (client.get("nom", slug), slug, fin, max(reste, 0), slug))
+                else:
+                    titre = "[%s] %s (aucun post)" % (slug, PREFIXE_CALENDRIER)
+                    corps = ("Le client **%s** (`%s`) est actif mais son calendrier est vide.\n\n"
+                             "À faire : ajouter des posts à `clients/%s/calendrier.json`, ou passer `actif` à `false`."
+                             % (client.get("nom", slug), slug, slug))
+                numero = self.tickets.signaler(titre, corps)
+                if numero is not None:
+                    suivi["alerte_calendrier"] = {"fin": cle, "titre": titre, "ticket": numero,
+                                                  "signalee_le": iso(maintenant)}
+                    journal.noter("avertissement", "calendrier_bientot_vide",
+                                  "calendrier terminé le %s : ticket ouvert" % (fin or "(vide)"))
+            elif reste >= VEILLE_JOURS and alerte:
+                self.tickets.fermer(titre=alerte.get("titre"),
+                                    commentaire="Calendrier prolongé jusqu'au %s : fermeture automatique." % fin)
+                journal.noter("info", "calendrier_prolonge", "calendrier prolongé jusqu'au %s" % fin)
+                suivi["alerte_calendrier"] = None
+
+        if suivi.get("donnees_illisibles"):
+            self.tickets.fermer(titre="[%s] %s" % (slug, PREFIXE_DONNEES),
+                                commentaire="Les fichiers du client sont de nouveau lisibles : fermeture automatique.")
+            journal.noter("info", "incident_clos", "fichiers du client de nouveau lisibles")
+            suivi["donnees_illisibles"] = None
+        change = journal.enregistrer() is not None
+        self.ecrire_suivi(slug, suivi)
+        if change:
+            self.enregistrer([os.path.join("clients", slug, "etat")], "[%s] veille : suivi mis à jour" % slug)
 
     # ------------------------------------------------------------ tests à blanc
 
@@ -750,7 +770,10 @@ class Passage:
                 self.donnees_illisibles(slug, e)
                 continue
             journal = Journal(self.racine, slug, self.temps)
-            self.tester_a_blanc(client, journal, date=self.args.date)
+            try:
+                self.tester_a_blanc(client, journal, date=self.args.date)
+            except Exception as e:
+                self.imprevu("[%s] test à blanc" % slug, e)
             journal.enregistrer()
             self.enregistrer([os.path.join("clients", slug, "etat")], "[%s] test à blanc" % slug)
 
@@ -765,47 +788,53 @@ class Passage:
             slug = os.path.basename(os.path.dirname(os.path.dirname(chemin)))
             if self.args.client and slug != self.args.client:
                 continue
-            nom = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(chemin)[:-5])[:80]
-            relatif = os.path.relpath(chemin, self.racine)
             try:
-                client = commun.charger_client(self.racine, slug)
-            except ErreurDonnees as e:
-                os.remove(chemin)
-                avertir("Demande %s refusée : %s" % (relatif, e))
-                self.noter_bilan("- demande `%s` refusée : client inconnu ou invalide" % relatif)
-                self.enregistrer([relatif], "Demande refusée : %s/%s (client inconnu ou invalide)" % (slug, nom))
-                continue
-            journal = Journal(self.racine, slug, self.temps)
-            try:
-                demande = commun.lire_json(chemin)
-            except ErreurDonnees:
-                demande = None
-            action = demande.get("action") if isinstance(demande, dict) else None
-            if action == "test_a_blanc":
-                date = str(demande.get("date") or "").strip()
-                if date and not commun.MOTIF_DATE.match(date):
-                    journal.noter("avertissement", "demande_refusee",
-                                  "demande %s refusée : date illisible (AAAA-MM-JJ attendu)" % nom)
-                    message = "Demande refusée : %s/%s (date illisible)" % (slug, nom)
-                else:
-                    bilan = self.tester_a_blanc(client, journal, date=date or None, demande=nom)
-                    message = "Demande %s/%s : test à blanc du %s %s" % (
-                        slug, nom, bilan["date"] or "?", "réussi" if bilan["succes"] else "en échec")
-            elif action == "verifier_jeton":
-                bilan = self.verifier_jeton(client, journal, demande=nom)
-                message = "Demande %s/%s : jeton %s" % (slug, nom, "vérifié" if bilan["succes"] else "en échec")
-            else:
-                lisible = re.sub(r"[^A-Za-z0-9_-]", "_", str(action))[:40] if action is not None else "absente"
-                if demande is None:
-                    raison = "fichier JSON illisible"
-                else:
-                    raison = "action « %s » non autorisée (seules test_a_blanc et verifier_jeton le sont)" % lisible
-                journal.noter("avertissement", "demande_refusee", "demande %s refusée : %s" % (nom, raison))
-                self.noter_bilan("- `%s` : demande `%s` refusée (%s)" % (slug, nom, raison))
-                message = "Demande refusée : %s/%s (%s)" % (slug, nom, "illisible" if demande is None else "action non autorisée")
+                self.traiter_demande(chemin, slug)
+            except Exception as e:
+                self.imprevu("demande %s" % os.path.relpath(chemin, self.racine), e)
+
+    def traiter_demande(self, chemin, slug):
+        nom = re.sub(r"[^A-Za-z0-9_.-]", "_", os.path.basename(chemin)[:-5])[:80]
+        relatif = os.path.relpath(chemin, self.racine)
+        try:
+            client = commun.charger_client(self.racine, slug)
+        except ErreurDonnees as e:
             os.remove(chemin)
-            journal.enregistrer()
-            self.enregistrer([relatif, os.path.join("clients", slug, "etat")], message)
+            avertir("Demande %s refusée : %s" % (relatif, e))
+            self.noter_bilan("- demande `%s` refusée : client inconnu ou invalide" % relatif)
+            self.enregistrer([relatif], "Demande refusée : %s/%s (client inconnu ou invalide)" % (slug, nom))
+            return
+        journal = Journal(self.racine, slug, self.temps)
+        try:
+            demande = commun.lire_json(chemin)
+        except ErreurDonnees:
+            demande = None
+        action = demande.get("action") if isinstance(demande, dict) else None
+        if action == "test_a_blanc":
+            date = str(demande.get("date") or "").strip()
+            if date and not commun.MOTIF_DATE.match(date):
+                journal.noter("avertissement", "demande_refusee",
+                              "demande %s refusée : date illisible (AAAA-MM-JJ attendu)" % nom)
+                message = "Demande refusée : %s/%s (date illisible)" % (slug, nom)
+            else:
+                bilan = self.tester_a_blanc(client, journal, date=date or None, demande=nom)
+                message = "Demande %s/%s : test à blanc du %s %s" % (
+                    slug, nom, bilan["date"] or "?", "réussi" if bilan["succes"] else "en échec")
+        elif action == "verifier_jeton":
+            bilan = self.verifier_jeton(client, journal, demande=nom)
+            message = "Demande %s/%s : jeton %s" % (slug, nom, "vérifié" if bilan["succes"] else "en échec")
+        else:
+            lisible = re.sub(r"[^A-Za-z0-9_-]", "_", str(action))[:40] if action is not None else "absente"
+            if demande is None:
+                raison = "fichier JSON illisible"
+            else:
+                raison = "action « %s » non autorisée (seules test_a_blanc et verifier_jeton le sont)" % lisible
+            journal.noter("avertissement", "demande_refusee", "demande %s refusée : %s" % (nom, raison))
+            self.noter_bilan("- `%s` : demande `%s` refusée (%s)" % (slug, nom, raison))
+            message = "Demande refusée : %s/%s (%s)" % (slug, nom, "illisible" if demande is None else "action non autorisée")
+        os.remove(chemin)
+        journal.enregistrer()
+        self.enregistrer([relatif, os.path.join("clients", slug, "etat")], message)
 
     # ------------------------------------------------------------ ETAT.md
 
@@ -1038,11 +1067,13 @@ class Passage:
             commun.resumer("### Passage du %s" % iso(self.temps.maintenant()))
             for ligne in self.bilan:
                 commun.resumer(ligne)
-        if self.echecs or self.soucis_git:
-            dire("Passage terminé avec %d échec(s)." % (self.echecs + self.soucis_git))
-            return 1
-        dire("Passage terminé.")
-        return 0
+        if self.echecs:
+            dire("Passage terminé : %d échec(s), signalé(s) par ticket et notés au journal." % self.echecs)
+        else:
+            dire("Passage terminé.")
+        # Le passage ne finit en erreur que si l'alerte normale n'a pas pu partir (pas de ticket)
+        # ou si l'état n'a pas pu être enregistré : l'e-mail d'échec de GitHub sert alors de secours.
+        return 1 if (self.sans_alerte or self.soucis_git) else 0
 
 
 # ---------------------------------------------------------------- arguments
@@ -1111,6 +1142,9 @@ def principal(argv=None, temps=None):
     except ErreurDonnees as e:
         signaler_erreur(str(e))
         return 2
+    except Exception as e:  # jamais de trace brute : tout ce qui sort est masqué
+        commun.signaler_imprevu("passage", e)
+        return 1
 
 
 if __name__ == "__main__":

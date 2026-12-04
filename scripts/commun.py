@@ -206,6 +206,14 @@ def signaler_erreur(message):
     _annotation("error", message)
 
 
+def signaler_imprevu(ou, erreur):
+    """Erreur que le code n'attendait pas : type, message et trace, toujours masqués."""
+    import traceback
+    signaler_erreur("%s : erreur imprévue (%s : %s)" % (ou, type(erreur).__name__, erreur))
+    for ligne in masquer("".join(traceback.format_exception(type(erreur), erreur, erreur.__traceback__))).splitlines():
+        print("    " + ligne, flush=True)
+
+
 def resumer(ligne):
     """Ajoute une ligne au résumé du passage (onglet Actions), sans secret."""
     chemin = os.environ.get("GITHUB_STEP_SUMMARY", "")
