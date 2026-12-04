@@ -750,7 +750,7 @@ def git(racine, *arguments, verifier=True):
 
 def synchroniser(racine, branche):
     """Récupère l'état le plus récent du dépôt avant d'agir (rebase des commits locaux)."""
-    resultat = git(racine, "pull", "--rebase", "--quiet", "origin", branche, verifier=False)
+    resultat = git(racine, "pull", "--rebase", "--autostash", "--quiet", "origin", branche, verifier=False)
     if resultat.returncode != 0:
         git(racine, "rebase", "--abort", verifier=False)
         raise ErreurGit(masquer("git pull : " + (resultat.stderr or resultat.stdout).strip())[:500])

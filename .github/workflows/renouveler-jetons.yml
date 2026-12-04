@@ -1,0 +1,41 @@
+# Renouvellement des jetons Instagram (valables 60 jours) et mise à jour des secrets du dépôt.
+# Le 1er et le 15 de chaque mois : deux passages ratés de suite laissent encore un mois de marge.
+name: Renouveler les jetons
+
+on:
+  schedule:
+    - cron: "23 3 1,15 * *"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+  issues: write
+
+concurrency:
+  group: renouveler-jetons
+  cancel-in-progress: false
+
+jobs:
+  renouveler:
+    name: Renouveler les jetons
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Identité git du robot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Renouveler les jetons Instagram
+        env:
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+          # Jeton GitHub à portée fine (permission « Secrets » en lecture et écriture) : il sert
+          # uniquement à « gh secret set ». Les tickets passent par le jeton du workflow.
+          GH_TOKEN: ${{ secrets.GH_PAT_SECRETS }}
+          GITHUB_TOKEN: ${{ github.token }}
+        run: python3 scripts/renouveler_jetons.py --pousser

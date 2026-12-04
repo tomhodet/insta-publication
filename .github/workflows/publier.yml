@@ -1,0 +1,74 @@
+# Publication automatique sur Instagram, pour tous les clients du dépôt.
+# Aucune installation : Python du runner, bibliothèque standard uniquement.
+# Mode d'emploi : README.md. Mise en place : INSTALLATION.md.
+name: Publier
+
+on:
+  schedule:
+    # Toutes les 30 minutes, en UTC. GitHub peut retarder ou sauter un passage :
+    # la fenêtre de rattrapage de chaque client couvre ce cas.
+    - cron: "17,47 * * * *"
+  workflow_dispatch:
+    inputs:
+      client:
+        description: "Client (nom du dossier). Vide : tous les clients."
+        required: false
+        default: ""
+        type: string
+      date:
+        description: "Date du post à forcer (AAAA-MM-JJ). Vide : les posts dus maintenant."
+        required: false
+        default: ""
+        type: string
+      mode:
+        description: "simulation : rien n'est appelé. a-blanc : conteneurs créés, rien n'est publié. reel : publication."
+        required: true
+        default: "simulation"
+        type: choice
+        options:
+          - simulation
+          - a-blanc
+          - reel
+  push:
+    branches:
+      - main
+    paths:
+      # Demandes par fichier : test à blanc ou vérification du jeton. Jamais de publication.
+      - "clients/*/demandes/*.json"
+
+permissions:
+  contents: write
+  issues: write
+
+# Un seul passage à la fois. Un passage en cours n'est jamais annulé.
+concurrency:
+  group: publier
+  cancel-in-progress: false
+
+jobs:
+  publier:
+    name: Publier
+    runs-on: ubuntu-latest
+    timeout-minutes: 75
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Identité git du robot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Publier
+        env:
+          # Tous les secrets du dépôt, en JSON. Le script ne lit que ceux nommés dans client.json
+          # et n'en affiche jamais aucun.
+          SECRETS_JSON: ${{ toJSON(secrets) }}
+          GITHUB_TOKEN: ${{ github.token }}
+          EVENEMENT: ${{ github.event_name }}
+          ENTREE_CLIENT: ${{ inputs.client }}
+          ENTREE_DATE: ${{ inputs.date }}
+          ENTREE_MODE: ${{ inputs.mode }}
+        run: python3 scripts/publier.py --depuis-workflow

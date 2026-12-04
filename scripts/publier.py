@@ -56,6 +56,7 @@ class Resultat:
         self.story = "aucune"        # ok, echec, aucune
         self.lieu = "aucun"          # ok, refuse, aucun
         self.relances = 0
+        self.publie_le = ""          # instant de la publication elle-même
 
     def echec(self, erreur, cause="autre"):
         self.succes = False
@@ -326,6 +327,7 @@ class Passage:
                 resultat.relances = ig.relances
                 return resultat
             resultat.media_id = ig.publier(conteneur, avant_relance=lambda: retrouver(ig, post))
+            resultat.publie_le = iso(self.temps.maintenant())
             resultat.succes = True
             resultat.etapes.append("post publié")
         except ErreurAPI as e:
@@ -424,7 +426,7 @@ class Passage:
             "type": post.get("type", "image"),
             "nb_images": resultat.nb_images,
             "media_id": resultat.media_id,
-            "publie_le": iso(maintenant),
+            "publie_le": resultat.publie_le or iso(maintenant),
             "origine": "retrouve" if resultat.deja_paru else "publication",
             "commentaire": resultat.commentaire,
             "story": resultat.story,
@@ -713,7 +715,7 @@ class Passage:
         """Appelle /me et compare user_id à ig_user_id. Écrit etat/verification_jeton.json."""
         slug = client["slug"]
         bilan = {"action": "verifier_jeton", "demande": demande, "fait_le": iso(self.temps.maintenant()),
-                 "succes": False, "compte": "", "concordance": False, "erreur": ""}
+                 "succes": False, "compte": "", "ig_user_id_du_jeton": "", "concordance": False, "erreur": ""}
         jeton = self.secrets.get(client["secret_jeton"], "")
         if not jeton:
             bilan["erreur"] = "le secret %s est absent du dépôt ou vide" % client["secret_jeton"]
@@ -721,7 +723,8 @@ class Passage:
             try:
                 moi = self.instagram(client, jeton).moi()
                 bilan["compte"] = str(moi.get("username") or "")
-                bilan["concordance"] = str(moi.get("user_id") or "") == client["ig_user_id"]
+                bilan["ig_user_id_du_jeton"] = str(moi.get("user_id") or "")   # identifiant public, utile à la mise en place
+                bilan["concordance"] = bilan["ig_user_id_du_jeton"] == client["ig_user_id"]
                 bilan["succes"] = bilan["concordance"]
                 if not bilan["concordance"]:
                     bilan["erreur"] = ("le jeton est valide mais appartient à un autre compte que celui de "

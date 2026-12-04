@@ -1,0 +1,40 @@
+# Recherche de photos Pexels à la demande : déposer un fichier dans recherches/demandes/.
+# Le résultat arrive dans recherches/resultats/<id>.json et la demande est supprimée.
+name: Recherche de photos
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - "recherches/demandes/*.json"
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+concurrency:
+  group: recherche-photos
+  cancel-in-progress: false
+
+jobs:
+  recherche:
+    name: Recherche de photos
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v5
+        with:
+          ref: main
+
+      - name: Identité git du robot
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+
+      - name: Interroger Pexels
+        env:
+          # Facultatif. Sans ce secret, le résultat contient un message d'explication.
+          PEXELS_API_KEY: ${{ secrets.PEXELS_API_KEY }}
+        run: python3 scripts/recherche_pexels.py --pousser

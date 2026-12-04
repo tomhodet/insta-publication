@@ -1,0 +1,28 @@
+# Contrôle des calendriers et des images à chaque modification de clients/.
+# Aucun secret. Échoue si un calendrier, un client ou une image est invalide.
+name: Vérifier
+
+on:
+  push:
+    paths:
+      - "clients/**"
+      - "config.json"
+  pull_request:
+    paths:
+      - "clients/**"
+      - "config.json"
+
+permissions:
+  contents: read
+
+jobs:
+  verifier:
+    name: Vérifier les calendriers
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - name: Récupérer le dépôt
+        uses: actions/checkout@v5
+
+      - name: Contrôler les clients, les calendriers et les images
+        run: python3 scripts/verifier.py
