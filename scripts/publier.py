@@ -136,12 +136,23 @@ def description(post, client):
 
 # ---------------------------------------------------------------- appels Instagram d'un post
 
-def retrouver(ig, post):
-    """Anti-doublon par la légende : identifiant du post s'il figure déjà sur le compte."""
+def retrouver(ig, post, strict=True):
+    """Anti-doublon par la légende : identifiant du post s'il figure déjà sur le compte.
+
+    strict=False sert entre deux essais de publication : un seul appel, et une erreur
+    de lecture vaut « pas trouvé » (republier le même conteneur est sans risque de doublon,
+    Instagram refuse de publier deux fois un conteneur).
+    """
     debut = commun.debut_legende(post.get("legende"))
     if not debut:
         return None
-    for media in ig.derniers_posts():
+    try:
+        medias = ig.derniers_posts() if strict else ig.derniers_posts(delais=())
+    except ErreurAPI:
+        if strict:
+            raise
+        return None
+    for media in medias:
         if isinstance(media, dict) and commun.debut_legende(media.get("caption")) == debut:
             return str(media.get("id") or "retrouve")
     return None
@@ -327,7 +338,7 @@ class Passage:
                 resultat.succes = True
                 resultat.relances = ig.relances
                 return resultat
-            resultat.media_id = ig.publier(conteneur, avant_relance=lambda: retrouver(ig, post))
+            resultat.media_id = ig.publier(conteneur, avant_relance=lambda: retrouver(ig, post, strict=False))
             resultat.publie_le = iso(self.temps.maintenant())
             resultat.succes = True
             resultat.etapes.append("post publié")

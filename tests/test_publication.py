@@ -354,6 +354,15 @@ class TestPublication(Base):
         self.assertEqual(self.faux.compter("publier"), 1)
         self.assertEqual(self.publies()[0]["media_id"], self.medias()[0]["id"])
 
+    def test_publication_relancee_meme_si_la_relecture_echoue(self):
+        self.faux.programmer("publier", fois=1, http=500, erreur={"message": "Erreur interne", "code": 2})
+        self.faux.programmer("liste", fois=1, http=500, erreur={"message": "Erreur interne", "code": 2},
+                             si=lambda params: len(self.faux.conteneurs) > 0)
+        code, _, temps = self.passer()
+        self.assertEqual(code, 0)
+        self.assertEqual(self.faux.compter("publier"), 2)
+        self.assertEqual(len(self.medias()), 1)
+
     def test_lieu_accepte_sur_le_carrousel_seulement(self):
         self.regler_client(location_id="106078429431815")
         code, _, _ = self.passer()

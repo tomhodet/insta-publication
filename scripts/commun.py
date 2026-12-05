@@ -602,10 +602,10 @@ class Instagram:
         return self.appel("GET", "/me", params={"fields": "user_id,username"},
                           etape="vérification du jeton")
 
-    def derniers_posts(self, nombre=10):
+    def derniers_posts(self, nombre=10, delais=None):
         rep = self.appel("GET", "/%s/media" % self.ig,
                          params={"fields": "caption,timestamp", "limit": str(nombre)},
-                         etape="lecture des derniers posts")
+                         etape="lecture des derniers posts", delais=delais)
         liste = rep.get("data")
         return liste if isinstance(liste, list) else []
 
