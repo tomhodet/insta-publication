@@ -1341,7 +1341,7 @@ class TestVerifier(Base):
             ("« slug » (autre) doit être le nom du dossier", lambda c: c.update(slug="autre")),
             ("IG_TOKEN_", lambda c: c.update(secret_jeton="IG_TOKEN_essai")),
             ("IG_TOKEN_", lambda c: c.update(secret_jeton="JETON_ESSAI")),
-            ("« fuseau » inconnu", lambda c: c.update(fuseau="Europe/Pontorson")),
+            ("« fuseau » inconnu", lambda c: c.update(fuseau="Europe/Nulle-Part")),
             ("clé actif : type inattendu", lambda c: c.update(actif="oui")),
             ("« ig_user_id » doit être une suite de chiffres", lambda c: c.update(ig_user_id="abc")),
             ("« plage_publication »", lambda c: c.update(plage_publication=["7h", "21h"])),
